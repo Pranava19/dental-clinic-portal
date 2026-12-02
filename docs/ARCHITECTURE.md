@@ -1,0 +1,515 @@
+PROJECT: Dental Clinic Patient Records & Video Portal
+
+TECH STACK
+Frontend: React (Vite) + clean modular vanilla CSS (no UI kits/templates; clinical look).
+Backend: Node.js, Express, hand-written PostgreSQL via pg (no ORM).
+Database: Neon Serverless Postgres (pg_trgm, Row-Level Security).
+Media: private S3-compatible storage (Cloudflare R2 or Backblaze B2) via AWS SDK v3 (@aws-sdk/client-s3, @aws-sdk/s3-request-presigner).
+Deploy ($0): Vercel (frontend), Render free (backend, 512 MB), Neon, R2/B2.
+Testing/CI: Jest + Supertest, GitHub Actions.
+
+CORE REQUIREMENTS
+1. Patient lookup + medical profile: collision-free registration numbers (DN-2026-0001) from a PG sequence; sub-20 ms search by exact reg no, normalized E.164 phone (B-tree), or typo-tolerant name (pg_trgm GIN); pinned Medical Alert Bar (drug allergies, diabetes, hypertension, blood thinners, asthma, pregnancy, custom).
+2. Interactive 32-tooth FDI odontogram (11-48), SVG, color-coded status (Healthy, Caries, Filled, RCT Ongoing, Crown/Bridge, Extracted, Implant); clicking a tooth shows its history and filters visits, X-rays, photos, videos.
+3. Multi-sitting treatment plans (e.g. RCT sitting 1 -> sitting 2 -> crown) with per-visit notes, prescriptions/post-op, next sitting date, fees (estimate, paid per visit, pending balance); follow-up/recall queue.
+4. Direct-to-cloud private video/photo/X-ray vault. HARD CONSTRAINT: never proxy or buffer uploads through Express. Presigned PUT upload with progress; confirm step; audited short-lived signed GET (5 min) supporting HTTP Range; zero public bucket; side-by-side before/after comparison.
+5. Security: roles DOCTOR (full clinical), ASSISTANT (registration, lookup, scheduling, fees, media upload; cannot alter diagnoses or delete records), PATIENT (Phase 2 optional, Reg No + PIN/OTP only). JWT access/refresh in httpOnly cookies, rate limiting, strict validation, idle timeout, multi-clinic RLS via SET LOCAL, append-only audit_logs.
+Standards: synthetic demo data only; testable boundaries (RBAC, RLS isolation, presigned URL generation, atomic reg numbers, fee integrity); clean modular monolith.
+
+SECTION 0: DESIGN DECISIONS THAT PREVENT BUGS
+1. Run the API as a role created via SQL (dental_app, NOBYPASSRLS). Neon's default owner is in neon_superuser and bypasses RLS. Migrations run as the owner.
+2. pg_trgm operators are not leakproof, so RLS can stop the planner using the GIN index. Name search uses a tenant-filtered SECURITY DEFINER function.
+3. FK checks bypass RLS, so child tables use composite FKs containing clinic_id.
+4. Vercel rewrites /api/* to Render so auth cookies are same-origin. Media goes straight to R2.
+5. R2 presigning needs requestChecksumCalculation: 'WHEN_REQUIRED' (and responseChecksumValidation: 'WHEN_REQUIRED') or presigned uploads are rejected.
+6. "Under 20 ms" means DB execution time. A sleeping Render free service takes ~1 minute to wake.
+7. Registration numbers use one global sequence: unique, may have gaps, do not reset yearly.
+
+SECTION 1: FOLDER STRUCTURE
+dental-portal/
+  .github/workflows/ci.yml
+  docker-compose.yml            (local Postgres + MinIO)
+  server/
+    package.json, .env.example
+    migrations/001_init.sql
+    scripts/                    migrate.js, seed.js (synthetic), bench.js
+    src/
+      app.js (express app, no listen), server.js
+      config/env.js
+      db/                       pool.js, withTenant.js
+      storage/                  s3.js, presign.js, sniff.js
+      middleware/               auth, rbac, validate, rateLimit, csrf, error
+      modules/ (each: routes.js, service.js, queries.js, schema.js)
+        auth/ patients/ alerts/ teeth/ plans/ visits/ payments/ followups/ media/ audit/
+      utils/                    phone.js, money.js, errors.js
+    tests/                      helpers/, integration/{rbac,rls,media,regno,fees,auth}.test.js
+  client/
+    vercel.json (/api rewrite, SPA fallback), vite.config.js (dev proxy)
+    src/
+      main.jsx, App.jsx, routes.jsx
+      api/                      client.js, upload.js (XHR progress)
+      auth/                     AuthProvider, RequireRole, useIdleTimeout
+      features/                 patients/ alerts/ odontogram/ plans/ followups/ media/ audit/
+      components/
+      styles/                   tokens.css, base.css (CSS Modules beside components)
+
+SECTION 2: 001_init.sql
+(Before migrating, run once outside git: CREATE ROLE dental_app LOGIN PASSWORD '<secret>' NOBYPASSRLS; Migration owner must be able to bypass RLS. Needs PostgreSQL 15+.)
+
+BEGIN;
+
+CREATE EXTENSION IF NOT EXISTS pg_trgm;
+CREATE EXTENSION IF NOT EXISTS btree_gin;
+CREATE EXTENSION IF NOT EXISTS citext;
+
+CREATE FUNCTION app_clinic_id() RETURNS uuid LANGUAGE sql STABLE AS
+$$ SELECT NULLIF(current_setting('app.clinic_id', true), '')::uuid $$;
+CREATE FUNCTION app_role() RETURNS text LANGUAGE sql STABLE AS
+$$ SELECT NULLIF(current_setting('app.role', true), '') $$;
+
+CREATE DOMAIN fdi_tooth AS smallint
+  CHECK (VALUE / 10 BETWEEN 1 AND 4 AND VALUE % 10 BETWEEN 1 AND 8);
+
+CREATE TABLE clinics (
+  id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  name text NOT NULL,
+  created_at timestamptz NOT NULL DEFAULT now()
+);
+
+CREATE TABLE users (
+  id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  clinic_id uuid NOT NULL REFERENCES clinics,
+  email citext NOT NULL UNIQUE,
+  full_name text NOT NULL,
+  role text NOT NULL CHECK (role IN ('DOCTOR','ASSISTANT')),
+  password_hash text NOT NULL,
+  failed_logins int NOT NULL DEFAULT 0,
+  locked_until timestamptz,
+  is_active boolean NOT NULL DEFAULT true,
+  created_at timestamptz NOT NULL DEFAULT now(),
+  UNIQUE (clinic_id, id)
+);
+
+CREATE TABLE refresh_sessions (
+  id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  clinic_id uuid NOT NULL DEFAULT app_clinic_id(),
+  user_id uuid NOT NULL,
+  family_id uuid NOT NULL,
+  token_hash bytea NOT NULL UNIQUE,
+  created_at timestamptz NOT NULL DEFAULT now(),
+  last_seen_at timestamptz NOT NULL DEFAULT now(),
+  expires_at timestamptz NOT NULL,
+  revoked_at timestamptz,
+  FOREIGN KEY (clinic_id, user_id) REFERENCES users (clinic_id, id)
+);
+
+CREATE SEQUENCE patient_reg_seq;
+
+CREATE TABLE patients (
+  id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  clinic_id uuid NOT NULL DEFAULT app_clinic_id() REFERENCES clinics,
+  reg_no text NOT NULL UNIQUE,
+  full_name text NOT NULL CHECK (length(btrim(full_name)) BETWEEN 2 AND 120),
+  dob date,
+  sex text CHECK (sex IN ('F','M','OTHER')),
+  phone_e164 text NOT NULL CHECK (phone_e164 ~ '^\+[1-9][0-9]{6,14}$'),
+  address text,
+  created_by uuid NOT NULL,
+  created_at timestamptz NOT NULL DEFAULT now(),
+  updated_at timestamptz NOT NULL DEFAULT now(),
+  UNIQUE (clinic_id, id),
+  FOREIGN KEY (clinic_id, created_by) REFERENCES users (clinic_id, id)
+);
+
+CREATE TABLE medical_alerts (
+  id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  clinic_id uuid NOT NULL DEFAULT app_clinic_id(),
+  patient_id uuid NOT NULL,
+  type text NOT NULL CHECK (type IN ('DRUG_ALLERGY','DIABETES','HYPERTENSION',
+    'BLOOD_THINNER','ASTHMA','PREGNANCY','CUSTOM')),
+  detail text,
+  severity text NOT NULL DEFAULT 'HIGH' CHECK (severity IN ('LOW','MEDIUM','HIGH')),
+  is_active boolean NOT NULL DEFAULT true,
+  created_by uuid NOT NULL,
+  created_at timestamptz NOT NULL DEFAULT now(),
+  CHECK (type NOT IN ('CUSTOM','DRUG_ALLERGY') OR detail IS NOT NULL),
+  FOREIGN KEY (clinic_id, patient_id) REFERENCES patients (clinic_id, id),
+  FOREIGN KEY (clinic_id, created_by) REFERENCES users (clinic_id, id)
+);
+
+CREATE TABLE treatment_plans (
+  id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  clinic_id uuid NOT NULL DEFAULT app_clinic_id(),
+  patient_id uuid NOT NULL,
+  title text NOT NULL,
+  diagnosis text,
+  estimate_paise bigint NOT NULL CHECK (estimate_paise >= 0),
+  status text NOT NULL DEFAULT 'ACTIVE' CHECK (status IN ('ACTIVE','COMPLETED','CANCELLED')),
+  created_by uuid NOT NULL,
+  created_at timestamptz NOT NULL DEFAULT now(),
+  UNIQUE (clinic_id, id),
+  UNIQUE (clinic_id, patient_id, id),
+  FOREIGN KEY (clinic_id, patient_id) REFERENCES patients (clinic_id, id),
+  FOREIGN KEY (clinic_id, created_by) REFERENCES users (clinic_id, id)
+);
+
+CREATE TABLE plan_steps (
+  id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  clinic_id uuid NOT NULL DEFAULT app_clinic_id(),
+  plan_id uuid NOT NULL,
+  seq int NOT NULL CHECK (seq > 0),
+  title text NOT NULL,
+  status text NOT NULL DEFAULT 'PENDING' CHECK (status IN ('PENDING','DONE','SKIPPED')),
+  UNIQUE (plan_id, seq),
+  UNIQUE (clinic_id, plan_id, id),
+  FOREIGN KEY (clinic_id, plan_id) REFERENCES treatment_plans (clinic_id, id)
+);
+
+CREATE TABLE visits (
+  id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  clinic_id uuid NOT NULL DEFAULT app_clinic_id(),
+  patient_id uuid NOT NULL,
+  plan_id uuid,
+  step_id uuid,
+  visited_at timestamptz NOT NULL DEFAULT now(),
+  created_by uuid NOT NULL,
+  UNIQUE (clinic_id, patient_id, id),
+  CHECK (step_id IS NULL OR plan_id IS NOT NULL),
+  FOREIGN KEY (clinic_id, patient_id) REFERENCES patients (clinic_id, id),
+  FOREIGN KEY (clinic_id, patient_id, plan_id)
+    REFERENCES treatment_plans (clinic_id, patient_id, id),
+  FOREIGN KEY (clinic_id, plan_id, step_id) REFERENCES plan_steps (clinic_id, plan_id, id),
+  FOREIGN KEY (clinic_id, created_by) REFERENCES users (clinic_id, id)
+);
+
+-- append-only versions; latest version wins
+CREATE TABLE visit_notes (
+  visit_id uuid NOT NULL,
+  version int NOT NULL CHECK (version > 0),
+  clinic_id uuid NOT NULL DEFAULT app_clinic_id(),
+  patient_id uuid NOT NULL,
+  clinical_notes text,
+  prescription text,
+  post_op text,
+  authored_by uuid NOT NULL,
+  created_at timestamptz NOT NULL DEFAULT now(),
+  PRIMARY KEY (visit_id, version),
+  FOREIGN KEY (clinic_id, patient_id, visit_id) REFERENCES visits (clinic_id, patient_id, id),
+  FOREIGN KEY (clinic_id, authored_by) REFERENCES users (clinic_id, id)
+);
+
+CREATE TABLE visit_teeth (
+  clinic_id uuid NOT NULL DEFAULT app_clinic_id(),
+  patient_id uuid NOT NULL,
+  visit_id uuid NOT NULL,
+  tooth fdi_tooth NOT NULL,
+  PRIMARY KEY (visit_id, tooth),
+  FOREIGN KEY (clinic_id, patient_id, visit_id) REFERENCES visits (clinic_id, patient_id, id)
+);
+
+CREATE TABLE tooth_events (
+  id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+  clinic_id uuid NOT NULL DEFAULT app_clinic_id(),
+  patient_id uuid NOT NULL,
+  tooth fdi_tooth NOT NULL,
+  status text NOT NULL CHECK (status IN ('HEALTHY','CARIES','FILLED','RCT_ONGOING',
+    'CROWN_BRIDGE','EXTRACTED','IMPLANT')),
+  visit_id uuid,
+  note text,
+  recorded_by uuid NOT NULL,
+  recorded_at timestamptz NOT NULL DEFAULT now(),
+  FOREIGN KEY (clinic_id, patient_id) REFERENCES patients (clinic_id, id),
+  FOREIGN KEY (clinic_id, patient_id, visit_id) REFERENCES visits (clinic_id, patient_id, id),
+  FOREIGN KEY (clinic_id, recorded_by) REFERENCES users (clinic_id, id)
+);
+
+CREATE TABLE follow_ups (
+  id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  clinic_id uuid NOT NULL DEFAULT app_clinic_id(),
+  patient_id uuid NOT NULL,
+  plan_id uuid,
+  source_visit_id uuid,
+  kind text NOT NULL CHECK (kind IN ('SITTING','RECALL','CHECKUP')),
+  due_date date NOT NULL,
+  status text NOT NULL DEFAULT 'PENDING' CHECK (status IN ('PENDING','DONE','CANCELLED')),
+  note text,
+  created_by uuid NOT NULL,
+  FOREIGN KEY (clinic_id, patient_id) REFERENCES patients (clinic_id, id),
+  FOREIGN KEY (clinic_id, patient_id, plan_id)
+    REFERENCES treatment_plans (clinic_id, patient_id, id),
+  FOREIGN KEY (clinic_id, patient_id, source_visit_id)
+    REFERENCES visits (clinic_id, patient_id, id),
+  FOREIGN KEY (clinic_id, created_by) REFERENCES users (clinic_id, id)
+);
+
+-- append-only ledger; corrections are full reversals
+CREATE TABLE payments (
+  id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  clinic_id uuid NOT NULL DEFAULT app_clinic_id(),
+  patient_id uuid NOT NULL,
+  plan_id uuid NOT NULL,
+  visit_id uuid,
+  amount_paise bigint NOT NULL,
+  method text NOT NULL CHECK (method IN ('CASH','UPI','CARD','OTHER')),
+  reverses_id uuid UNIQUE,
+  idempotency_key uuid NOT NULL,
+  received_by uuid NOT NULL,
+  paid_at timestamptz NOT NULL DEFAULT now(),
+  UNIQUE (clinic_id, idempotency_key),
+  UNIQUE (clinic_id, plan_id, id),
+  CHECK ((reverses_id IS NULL AND amount_paise > 0)
+      OR (reverses_id IS NOT NULL AND amount_paise < 0)),
+  FOREIGN KEY (clinic_id, patient_id, plan_id)
+    REFERENCES treatment_plans (clinic_id, patient_id, id),
+  FOREIGN KEY (clinic_id, patient_id, visit_id) REFERENCES visits (clinic_id, patient_id, id),
+  FOREIGN KEY (clinic_id, plan_id, reverses_id) REFERENCES payments (clinic_id, plan_id, id),
+  FOREIGN KEY (clinic_id, received_by) REFERENCES users (clinic_id, id)
+);
+
+CREATE TABLE media (
+  id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  clinic_id uuid NOT NULL DEFAULT app_clinic_id(),
+  patient_id uuid NOT NULL,
+  visit_id uuid,
+  kind text NOT NULL CHECK (kind IN ('VIDEO','PHOTO','XRAY')),
+  phase text NOT NULL DEFAULT 'OTHER' CHECK (phase IN ('PRE_OP','POST_OP','OTHER')),
+  object_key text NOT NULL UNIQUE,
+  mime_type text NOT NULL CHECK (mime_type IN
+    ('video/mp4','video/webm','image/jpeg','image/png','image/webp')),
+  size_bytes bigint NOT NULL CHECK (size_bytes BETWEEN 1 AND 209715200),
+  status text NOT NULL DEFAULT 'PENDING'
+    CHECK (status IN ('PENDING','ACTIVE','REJECTED','DELETED')),
+  shared_with_patient boolean NOT NULL DEFAULT false,
+  uploaded_by uuid NOT NULL,
+  created_at timestamptz NOT NULL DEFAULT now(),
+  activated_at timestamptz,
+  deleted_at timestamptz,
+  UNIQUE (clinic_id, patient_id, id),
+  FOREIGN KEY (clinic_id, patient_id) REFERENCES patients (clinic_id, id),
+  FOREIGN KEY (clinic_id, patient_id, visit_id) REFERENCES visits (clinic_id, patient_id, id),
+  FOREIGN KEY (clinic_id, uploaded_by) REFERENCES users (clinic_id, id)
+);
+
+CREATE TABLE media_teeth (
+  clinic_id uuid NOT NULL DEFAULT app_clinic_id(),
+  patient_id uuid NOT NULL,
+  media_id uuid NOT NULL,
+  tooth fdi_tooth NOT NULL,
+  PRIMARY KEY (media_id, tooth),
+  FOREIGN KEY (clinic_id, patient_id, media_id) REFERENCES media (clinic_id, patient_id, id)
+);
+
+-- optional patient portal
+CREATE TABLE patient_pins (
+  patient_id uuid PRIMARY KEY,
+  clinic_id uuid NOT NULL DEFAULT app_clinic_id(),
+  pin_hash text NOT NULL,
+  failed_attempts int NOT NULL DEFAULT 0,
+  locked_until timestamptz,
+  FOREIGN KEY (clinic_id, patient_id) REFERENCES patients (clinic_id, id)
+);
+
+CREATE TABLE audit_logs (
+  id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+  clinic_id uuid NOT NULL DEFAULT app_clinic_id() REFERENCES clinics,
+  actor_id uuid,
+  actor_role text,
+  patient_id uuid,
+  action text NOT NULL,
+  metadata jsonb NOT NULL DEFAULT '{}',
+  ip inet,
+  created_at timestamptz NOT NULL DEFAULT now()
+);
+
+-- indexes (reg_no already indexed by UNIQUE)
+CREATE INDEX ON patients (clinic_id, phone_e164);
+CREATE INDEX ON patients USING gin (clinic_id, full_name gin_trgm_ops);
+CREATE INDEX ON medical_alerts (clinic_id, patient_id) WHERE is_active;
+CREATE INDEX ON treatment_plans (clinic_id, patient_id);
+CREATE INDEX ON visits (clinic_id, patient_id, visited_at DESC);
+CREATE INDEX ON visit_teeth (clinic_id, patient_id, tooth);
+CREATE INDEX ON tooth_events (clinic_id, patient_id, tooth, id DESC);
+CREATE INDEX ON follow_ups (clinic_id, due_date) WHERE status = 'PENDING';
+CREATE INDEX ON payments (clinic_id, plan_id);
+CREATE INDEX ON media (clinic_id, patient_id) WHERE status = 'ACTIVE';
+CREATE INDEX ON media_teeth (clinic_id, patient_id, tooth);
+CREATE INDEX ON audit_logs (clinic_id, patient_id, created_at DESC);
+CREATE INDEX ON refresh_sessions (family_id);
+
+CREATE VIEW v_current_teeth WITH (security_invoker = true) AS
+SELECT DISTINCT ON (clinic_id, patient_id, tooth) *
+FROM tooth_events ORDER BY clinic_id, patient_id, tooth, id DESC;
+
+CREATE VIEW v_plan_balances WITH (security_invoker = true) AS
+SELECT t.clinic_id, t.patient_id, t.id AS plan_id, t.estimate_paise,
+       COALESCE(SUM(p.amount_paise), 0)::bigint AS paid_paise,
+       (t.estimate_paise - COALESCE(SUM(p.amount_paise), 0))::bigint AS balance_paise
+FROM treatment_plans t
+LEFT JOIN payments p ON p.clinic_id = t.clinic_id AND p.plan_id = t.id
+GROUP BY t.id;
+
+-- registration number: assigned by DB, immutable
+CREATE FUNCTION patients_reg_no() RETURNS trigger LANGUAGE plpgsql AS $$
+DECLARE n text;
+BEGIN
+  IF TG_OP = 'INSERT' THEN
+    n := nextval('patient_reg_seq')::text;
+    NEW.reg_no := 'DN-' || to_char(now() AT TIME ZONE 'Asia/Kolkata', 'YYYY')
+      || '-' || lpad(n, greatest(4, length(n)), '0');
+  ELSIF NEW.reg_no <> OLD.reg_no THEN
+    RAISE EXCEPTION 'reg_no is immutable';
+  END IF;
+  RETURN NEW;
+END $$;
+CREATE TRIGGER trg_reg_no BEFORE INSERT OR UPDATE ON patients
+FOR EACH ROW EXECUTE FUNCTION patients_reg_no();
+
+-- fee integrity (assumes READ COMMITTED). Advisory lock, because SELECT FOR UPDATE
+-- would be blocked for ASSISTANT by the doctor-only update policy.
+CREATE FUNCTION check_payment() RETURNS trigger LANGUAGE plpgsql AS $$
+DECLARE est bigint; paid bigint;
+BEGIN
+  PERFORM pg_advisory_xact_lock(hashtextextended(NEW.plan_id::text, 0));
+  SELECT estimate_paise INTO est FROM treatment_plans WHERE id = NEW.plan_id;
+  IF NOT FOUND THEN RAISE EXCEPTION 'plan not found'; END IF;
+  IF NEW.reverses_id IS NOT NULL AND NOT EXISTS (
+       SELECT 1 FROM payments WHERE id = NEW.reverses_id AND plan_id = NEW.plan_id
+         AND reverses_id IS NULL AND amount_paise = -NEW.amount_paise) THEN
+    RAISE EXCEPTION 'invalid reversal' USING ERRCODE = '23514';
+  END IF;
+  SELECT COALESCE(SUM(amount_paise), 0) INTO paid FROM payments WHERE plan_id = NEW.plan_id;
+  IF paid + NEW.amount_paise NOT BETWEEN 0 AND est THEN
+    RAISE EXCEPTION 'payment outside plan balance' USING ERRCODE = '23514';
+  END IF;
+  RETURN NEW;
+END $$;
+CREATE TRIGGER trg_payment BEFORE INSERT ON payments
+FOR EACH ROW EXECUTE FUNCTION check_payment();
+
+CREATE FUNCTION check_estimate() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+  PERFORM pg_advisory_xact_lock(hashtextextended(NEW.id::text, 0));
+  IF NEW.estimate_paise < (SELECT COALESCE(SUM(amount_paise), 0)
+                           FROM payments WHERE plan_id = NEW.id) THEN
+    RAISE EXCEPTION 'estimate below amount paid' USING ERRCODE = '23514';
+  END IF;
+  RETURN NEW;
+END $$;
+CREATE TRIGGER trg_estimate BEFORE UPDATE OF estimate_paise ON treatment_plans
+FOR EACH ROW EXECUTE FUNCTION check_estimate();
+
+CREATE FUNCTION forbid_change() RETURNS trigger LANGUAGE plpgsql AS
+$$ BEGIN RAISE EXCEPTION '% is append-only', TG_TABLE_NAME; END $$;
+CREATE TRIGGER trg_audit_immutable BEFORE UPDATE OR DELETE OR TRUNCATE ON audit_logs
+FOR EACH STATEMENT EXECUTE FUNCTION forbid_change();
+
+-- definer functions: pre-login lookups and indexed name search
+CREATE FUNCTION auth_find_user(p_email citext) RETURNS SETOF users
+LANGUAGE sql STABLE SECURITY DEFINER SET search_path = public, pg_temp AS
+$$ SELECT * FROM users WHERE email = p_email $$;
+
+CREATE FUNCTION auth_find_session(p_hash bytea) RETURNS SETOF refresh_sessions
+LANGUAGE sql STABLE SECURITY DEFINER SET search_path = public, pg_temp AS
+$$ SELECT * FROM refresh_sessions WHERE token_hash = p_hash $$;
+
+CREATE FUNCTION search_patients_by_name(q text) RETURNS SETOF patients
+LANGUAGE sql STABLE SECURITY DEFINER SET search_path = public, pg_temp AS
+$$ SELECT * FROM patients
+   WHERE clinic_id = app_clinic_id() AND full_name %> q
+   ORDER BY word_similarity(q, full_name) DESC, full_name LIMIT 20 $$;
+
+-- row-level security
+ALTER TABLE clinics ENABLE ROW LEVEL SECURITY;
+ALTER TABLE clinics FORCE ROW LEVEL SECURITY;
+CREATE POLICY tenant ON clinics USING (id = app_clinic_id());
+
+DO $$
+DECLARE t text;
+BEGIN
+  FOREACH t IN ARRAY ARRAY['users','refresh_sessions','patients','medical_alerts',
+    'treatment_plans','plan_steps','visits','visit_notes','visit_teeth','tooth_events',
+    'follow_ups','payments','media','media_teeth','patient_pins','audit_logs'] LOOP
+    EXECUTE format('ALTER TABLE %I ENABLE ROW LEVEL SECURITY', t);
+    EXECUTE format('ALTER TABLE %I FORCE ROW LEVEL SECURITY', t);
+    EXECUTE format('CREATE POLICY tenant ON %I USING (clinic_id = app_clinic_id())
+                    WITH CHECK (clinic_id = app_clinic_id())', t);
+  END LOOP;
+  FOREACH t IN ARRAY ARRAY['medical_alerts','treatment_plans','plan_steps',
+    'visit_notes','tooth_events'] LOOP
+    EXECUTE format('CREATE POLICY doctor_ins ON %I AS RESTRICTIVE FOR INSERT
+                    WITH CHECK (app_role() = ''DOCTOR'')', t);
+    EXECUTE format('CREATE POLICY doctor_upd ON %I AS RESTRICTIVE FOR UPDATE
+                    USING (app_role() = ''DOCTOR'') WITH CHECK (app_role() = ''DOCTOR'')', t);
+  END LOOP;
+END $$;
+
+CREATE POLICY doctor_reversal ON payments AS RESTRICTIVE FOR INSERT
+  WITH CHECK (reverses_id IS NULL OR app_role() = 'DOCTOR');
+CREATE POLICY doctor_delete_media ON media AS RESTRICTIVE FOR UPDATE
+  USING (status <> 'DELETED' OR app_role() = 'DOCTOR')
+  WITH CHECK (status <> 'DELETED' OR app_role() = 'DOCTOR');
+CREATE POLICY doctor_reads_audit ON audit_logs AS RESTRICTIVE FOR SELECT
+  USING (app_role() = 'DOCTOR');
+
+-- least privilege
+GRANT USAGE ON SCHEMA public TO dental_app;
+GRANT SELECT ON ALL TABLES IN SCHEMA public TO dental_app;
+GRANT INSERT ON refresh_sessions, patients, medical_alerts, treatment_plans, plan_steps,
+  visits, visit_notes, visit_teeth, tooth_events, follow_ups, payments, media,
+  media_teeth, patient_pins, audit_logs TO dental_app;
+GRANT UPDATE ON refresh_sessions, patients, medical_alerts, treatment_plans, plan_steps,
+  visits, follow_ups, media, patient_pins TO dental_app;
+GRANT UPDATE (password_hash, failed_logins, locked_until, is_active) ON users TO dental_app;
+GRANT DELETE ON visit_teeth, media_teeth TO dental_app;
+GRANT USAGE ON SEQUENCE patient_reg_seq TO dental_app;
+
+REVOKE ALL ON FUNCTION auth_find_user(citext), auth_find_session(bytea),
+  search_patients_by_name(text) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION auth_find_user(citext), auth_find_session(bytea),
+  search_patients_by_name(text) TO dental_app;
+
+COMMIT;
+
+Per-request pattern (for later steps): BEGIN; SELECT set_config('app.clinic_id',$1,true), set_config('app.role',$2,true); ... COMMIT; (set_config with true = SET LOCAL, parameterizable). For name search also set pg_trgm.word_similarity_threshold to 0.4 the same way, then tune.
+
+SECTION 3: REST API CONTRACT (for later phases; do not implement now)
+Base /api/v1. D = Doctor, A = Assistant. Errors: {error:{code,message,details}}. Codes: 400 validation, 401, 403, 404 (also other-tenant IDs), 409 conflict, 422 business rule, 429.
+
+AUTH
+POST /auth/login (public; rate limited) | POST /auth/refresh (cookie; rotates; reuse revokes whole family) | POST /auth/logout D,A | GET /auth/me D,A
+PATIENTS
+POST /patients D,A (returns regNo) | GET /patients?regNo= or phone= or name= D,A (exactly one key; audited) | GET /patients/:id D,A (profile + active alerts; audited) | PATCH /patients/:id D,A (demographics only) | POST /patients/:id/alerts D | PATCH /alerts/:id D
+ODONTOGRAM
+GET /patients/:id/teeth D,A | GET /patients/:id/teeth/:fdi D,A | POST /patients/:id/teeth/:fdi/events D {status,note,visitId}
+PLANS, VISITS, FEES
+GET /patients/:id/plans D,A (with balances) | POST /patients/:id/plans D {title,diagnosis,estimatePaise,steps[]} | PATCH /plans/:id D | PATCH /plan-steps/:id D | GET /patients/:id/visits?tooth= D,A | POST /patients/:id/visits D,A | POST /visits/:id/notes D (new version) | POST /plans/:id/payments D,A (header Idempotency-Key) | POST /payments/:id/reversal D {reason}
+FOLLOW-UPS
+GET /follow-ups?bucket=overdue|today|upcoming D,A | POST /patients/:id/follow-ups D,A | PATCH /follow-ups/:id D,A
+MEDIA
+POST /patients/:id/media/uploads D,A | POST /media/:id/confirm D,A | GET /patients/:id/media?tooth=&kind=&phase= D,A (metadata only) | POST /media/:id/access-url D,A (audited signed GET) | PATCH /media/:id D | DELETE /media/:id D (soft delete)
+AUDIT/OPS
+GET /audit-logs?patientId=&from=&to= D (cursor pagination) | GET /health (public, no DB call)
+Comparison view = two access-url calls.
+
+UPLOAD HANDSHAKE
+1. POST /patients/:id/media/uploads {kind,mimeType,sizeBytes,phase,visitId,teeth[]}. Server: RBAC, MIME allow-list matching kind, size cap (video 200 MB, image 15 MB), insert PENDING row, audit. Returns 201 {mediaId, uploadUrl, method:"PUT", headers:{Content-Type}, expiresIn:600}.
+2. Browser PUTs file directly to R2 via XMLHttpRequest (upload.onprogress). Signed: key pending/{clinicId}/{mediaId}, Content-Type, Content-Length (use signableHeaders so Content-Type is enforced).
+3. POST /media/:id/confirm. Server: CopyObject pending -> media/{clinicId}/{mediaId}; HeadObject on copy (size, type); ranged GET of first 4 KB to check magic bytes; mark ACTIVE or REJECTED (delete object); delete pending; audit. 200 {id,status:"ACTIVE"} (idempotent); 409 UPLOAD_NOT_FOUND; 422 UPLOAD_MISMATCH.
+Rationale: presigned URLs are reusable until expiry; copying to a key the client never receives prevents overwriting confirmed records. Add 1-day lifecycle rule on pending/. R2 CORS: app origins, methods PUT/GET/HEAD, header Content-Type, expose ETag.
+
+PLAYBACK HANDSHAKE
+1. POST /media/:id/access-url. 2. Server: RBAC + RLS, status ACTIVE, insert audit row, COMMIT, then sign GET (300 s). 3. 200 {url, expiresAt}. 4. <video src=url>; browser sends Range requests directly to R2. 5. On expiry error fetch a new URL, restore currentTime, resume. Export MP4 with fast-start; iPhone HEVC/MOV excluded.
+
+AUTH RULES
+Access JWT 10 min; opaque refresh token (hashed in DB), 8 h absolute, 15 min idle; client refreshes only while user is active. Cookies HttpOnly; Secure; SameSite=Strict. Origin check on writes. Configure trust proxy and verify logged IP cannot be spoofed.
+
+SECTION 4: ROADMAP
+RLS, audit table and tests begin in Phase 1 (retrofitting is expensive); Phase 3 completes and attacks them.
+Phase 1 MVP: repo, Docker, migration, CI, auth with two roles, withTenant, registration, three-way search, alert bar, plans, visits, payments, follow-up queue. Exit: register -> find -> plan -> pay -> follow-up works; regno concurrency and balance tests pass; skeleton deployed.
+Phase 2 Odontogram + media vault: SVG chart, tooth history/filters, presigned upload/confirm, signed playback, soft delete, side-by-side comparison. Exit: 150 MB video uploads and scrubs while Render memory stays flat; bad type/size rejected.
+Phase 3 Security/RLS/audit: refresh rotation, idle timeout, lockout, rate limits, CSRF, headers/CSP, audit coverage and viewer. Exit: two-clinic tests show zero leakage under dental_app; every Assistant-forbidden action fails; audit rows immutable to the app.
+Phase 4 Tests/benchmarks/deploy: full Jest/Supertest matrix on real Postgres, EXPLAIN (ANALYZE, BUFFERS) with 100k synthetic patients (p95 DB time < 20 ms), co-located Render/Neon regions, backup/restore drill, README with diagram and demo. Exit: green CI, published benchmarks, live demo.
+Later: patient portal (Reg No + clinic-issued PIN) needs its own patient-scoped RLS policies before launch.
+Real patient data: keep everything synthetic until consent, India DPDP obligations, backups and free-tier reliability are reviewed.
+
+OPEN ASSUMPTIONS (do not change; I will confirm with the dentist): only doctors edit medical alerts and fee estimates; payments cannot exceed estimate; no primary teeth (51-85); 200 MB per video cap.
