@@ -40,4 +40,6 @@ export default async function globalSetup() {
   process.env.NODE_ENV = 'test';
   process.env.DATABASE_URL_OWNER = testOwnerUrl;
   process.env.DATABASE_URL_APP = testAppUrl;
+  process.env.JWT_ACCESS_SECRET = 'test-jwt-secret-at-least-48-chars-long-0123456789abcdef';
+  process.env.ALLOWED_ORIGINS = 'http://localhost:5173';
 }

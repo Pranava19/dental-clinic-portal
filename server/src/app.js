@@ -1,8 +1,11 @@
 import crypto from 'node:crypto';
+import cookieParser from 'cookie-parser';
 import express from 'express';
 import helmet from 'helmet';
 import { env } from './config/env.js';
+import { originCheck } from './middleware/csrf.js';
 import { errorHandler, notFound } from './middleware/error.js';
+import { authRouter } from './modules/auth/routes.js';
 
 export const app = express();
 
@@ -18,10 +21,14 @@ app.use((req, res, next) => {
 
 app.use(helmet());
 app.use(express.json({ limit: '100kb' }));
+app.use(cookieParser());
+app.use(originCheck);
 
 app.get('/api/v1/health', (_req, res) => {
   res.status(200).json({ status: 'ok' });
 });
+
+app.use('/api/v1/auth', authRouter);
 
 app.use(notFound);
 app.use(errorHandler);

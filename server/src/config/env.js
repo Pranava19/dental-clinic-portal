@@ -34,6 +34,24 @@ const envSchema = z.object({
   PG_POOL_MAX: z.coerce.number().int().min(1).max(100).default(5),
   PG_SSL: boolFromEnv(false),
   TRUST_PROXY: boolFromEnv(false),
+  JWT_ACCESS_SECRET: z
+    .string({ required_error: 'JWT_ACCESS_SECRET is required' })
+    .min(32, 'JWT_ACCESS_SECRET must be at least 32 characters'),
+  ACCESS_TOKEN_TTL_SECONDS: z.coerce.number().int().min(60).max(86400).default(600),
+  REFRESH_IDLE_SECONDS: z.coerce.number().int().min(60).max(86400).default(900),
+  REFRESH_ABSOLUTE_SECONDS: z.coerce.number().int().min(300).max(604800).default(28800),
+  LOGIN_MAX_FAILURES: z.coerce.number().int().min(1).max(50).default(5),
+  LOGIN_LOCK_SECONDS: z.coerce.number().int().min(60).max(86400).default(900),
+  ALLOWED_ORIGINS: z
+    .string()
+    .default('http://localhost:5173')
+    .transform((val) =>
+      val
+        .split(',')
+        .map((s) => s.trim())
+        .filter(Boolean)
+    )
+    .refine((arr) => arr.length > 0, 'ALLOWED_ORIGINS must contain at least one origin'),
 });
 
 const parsed = envSchema.safeParse(process.env);

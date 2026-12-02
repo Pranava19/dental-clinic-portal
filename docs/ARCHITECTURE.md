@@ -513,3 +513,10 @@ Later: patient portal (Reg No + clinic-issued PIN) needs its own patient-scoped 
 Real patient data: keep everything synthetic until consent, India DPDP obligations, backups and free-tier reliability are reviewed.
 
 OPEN ASSUMPTIONS (do not change; I will confirm with the dentist): only doctors edit medical alerts and fee estimates; payments cannot exceed estimate; no primary teeth (51-85); 200 MB per video cap.
+
+## Decisions log
+1. Password hashing: Node built-in `crypto.scrypt` (`N=32768`, `r=8`, `p=1`, keylen 64, 16-byte random salt, maxmem 64 MiB). Stored format: `scrypt$N$r$p$<saltB64>$<hashB64>`. Verify parses the params from the string (reject `N` above `131072`), uses `crypto.timingSafeEqual`. No native dependency.
+2. `POST /api/v1/auth/logout` works WITHOUT a valid access token (idempotent, always clears cookies, returns `204`). Deviation from the contract table, approved.
+3. A deactivated user keeps access up to the 10-minute access-token TTL; refresh checks `is_active`. Accepted tradeoff.
+4. Rate limiting (`express-rate-limit`), CSP tuning, and the client-side idle timer are Phase 3, not now.
+5. No schema changes. Do NOT create `002` and do not modify `001_init.sql`.
