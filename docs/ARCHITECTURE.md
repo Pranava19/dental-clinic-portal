@@ -524,3 +524,18 @@ OPEN ASSUMPTIONS (do not change; I will confirm with the dentist): only doctors 
 7. Every patient view, search, create, and update is audited IN THE SAME TRANSACTION as the read or write. If the audit insert fails, the whole request fails (no unaudited access).
 8. Audit metadata must never contain searched names, phone numbers, or other PII values. Search audits record only `{by: 'regNo'|'phone'|'name', resultCount}`. Update audits record only the list of changed field names.
 9. Request schemas are `.strict()`: unknown keys (`regNo`, `clinicId`, `createdBy`, etc.) are rejected with `400`.
+10. Money is integer paise end to end. API field names `estimatePaise`, `paidPaise`, `balancePaise` (JSON numbers). Input must be an integer `0..1000000000` (reject floats, strings, negatives). `pg` returns `bigint` as strings: convert with `parsePaise` in `utils/money.js` that throws if the value exceeds `Number.MAX_SAFE_INTEGER`.
+11. Extension beyond the contract table: `POST /api/v1/plans/:id/steps` (`DOCTOR`) to add a sitting to an existing plan.
+12. Adding a step and adding a note lock the parent row (`SELECT ... FOR UPDATE` on `treatment_plans` / `visits`, inside the same transaction) before computing the next `seq` / `version`, so concurrent requests both succeed with distinct numbers.
+13. Plan and visit listings are audited as views (`PLANS_VIEW`, `VISITS_VIEW`) in the same transaction as the read, with no PII or note text in audit metadata.
+14. The per-visit "next sitting date" lives in `follow_ups` and is implemented in Step 6.
+15. OPEN ITEM: name-search performance must be re-benchmarked with realistic data; the result is recorded under "Open items".
+
+## Open items
+- **Name-search benchmark (100,000 synthetic patients, 93,333 distinct names across 3 clinics, `pg_trgm.word_similarity_threshold = 0.4`, typo query `'Viahv Sharma'`)**:
+  - `reg_no` lookup: `Index Scan using patients_reg_no_key` — `0.037 ms` (4 shared buffers).
+  - `clinic_id + phone_e164` lookup: `Index Scan using patients_clinic_id_phone_e164_idx` — `0.056 ms` (4 shared buffers).
+  - `search_patients_by_name` body (default planner, `btree_gin` `patients_clinic_id_full_name_idx`): `Bitmap Index Scan` — `4.647 ms` (324 shared buffers).
+  - `search_patients_by_name` body (`enable_seqscan = off`, `btree_gin`): `Bitmap Index Scan` — `5.346 ms` (321 shared buffers).
+  - `search_patients_by_name` body (with throwaway plain `gin (full_name gin_trgm_ops)`): `Bitmap Index Scan` — `2.682 ms` (128 shared buffers).
+  - **Recommendation**: Keep the existing `btree_gin` index in `001_init.sql` (no `002` migration needed); it already uses `Bitmap Index Scan` at `< 5 ms`, well under the 20 ms target.

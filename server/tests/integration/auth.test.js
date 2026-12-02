@@ -185,8 +185,10 @@ describe('Auth endpoints & security invariants', () => {
     // No cookie
     expect((await request(app).get('/api/v1/auth/me')).status).toBe(401);
 
-    // Tampered
-    const tampered = `${accessToken.slice(0, -1)}${accessToken.endsWith('a') ? 'b' : 'a'}`;
+    // Tampered (flip first char of signature, avoiding base64url trailing padding bits)
+    const jwtParts = accessToken.split('.');
+    const sigFirst = jwtParts[2][0] === 'A' ? 'B' : 'A';
+    const tampered = `${jwtParts[0]}.${jwtParts[1]}.${sigFirst}${jwtParts[2].slice(1)}`;
     expect(
       (await request(app).get('/api/v1/auth/me').set('Cookie', [`access_token=${tampered}`])).status
     ).toBe(401);
