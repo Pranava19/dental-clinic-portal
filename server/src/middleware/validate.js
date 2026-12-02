@@ -1,8 +1,8 @@
 import { badRequest } from '../utils/errors.js';
 
-export function validate(zodSchema) {
+export function validate(zodSchema, source = 'body') {
   return (req, _res, next) => {
-    const parsed = zodSchema.safeParse(req.body);
+    const parsed = zodSchema.safeParse(req[source]);
     if (!parsed.success) {
       const details = parsed.error.issues.map((issue) => ({
         path: issue.path.join('.'),
@@ -10,7 +10,13 @@ export function validate(zodSchema) {
       }));
       return next(badRequest('Validation failed', details));
     }
-    req.body = parsed.data;
+    if (!req.validated) {
+      req.validated = {};
+    }
+    req.validated[source] = parsed.data;
+    if (source === 'body') {
+      req.body = parsed.data;
+    }
     return next();
   };
 }

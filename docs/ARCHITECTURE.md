@@ -520,3 +520,7 @@ OPEN ASSUMPTIONS (do not change; I will confirm with the dentist): only doctors 
 3. A deactivated user keeps access up to the 10-minute access-token TTL; refresh checks `is_active`. Accepted tradeoff.
 4. Rate limiting (`express-rate-limit`), CSP tuning, and the client-side idle timer are Phase 3, not now.
 5. No schema changes. Do NOT create `002` and do not modify `001_init.sql`.
+6. Phone normalization is hand-written (no library). Default country code from env `DEFAULT_COUNTRY_CODE` (default `91`). Phone numbers are NOT unique; phone search returns a list.
+7. Every patient view, search, create, and update is audited IN THE SAME TRANSACTION as the read or write. If the audit insert fails, the whole request fails (no unaudited access).
+8. Audit metadata must never contain searched names, phone numbers, or other PII values. Search audits record only `{by: 'regNo'|'phone'|'name', resultCount}`. Update audits record only the list of changed field names.
+9. Request schemas are `.strict()`: unknown keys (`regNo`, `clinicId`, `createdBy`, etc.) are rejected with `400`.

@@ -52,6 +52,10 @@ const envSchema = z.object({
         .filter(Boolean)
     )
     .refine((arr) => arr.length > 0, 'ALLOWED_ORIGINS must contain at least one origin'),
+  DEFAULT_COUNTRY_CODE: z
+    .string()
+    .regex(/^[1-9][0-9]{0,3}$/, 'DEFAULT_COUNTRY_CODE must be 1-4 digits without +')
+    .default('91'),
 });
 
 const parsed = envSchema.safeParse(process.env);
