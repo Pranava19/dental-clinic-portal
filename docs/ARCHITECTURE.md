@@ -539,3 +539,17 @@ OPEN ASSUMPTIONS (do not change; I will confirm with the dentist): only doctors 
   - `search_patients_by_name` body (`enable_seqscan = off`, `btree_gin`): `Bitmap Index Scan` — `5.346 ms` (321 shared buffers).
   - `search_patients_by_name` body (with throwaway plain `gin (full_name gin_trgm_ops)`): `Bitmap Index Scan` — `2.682 ms` (128 shared buffers).
   - **Recommendation**: Keep the existing `btree_gin` index in `001_init.sql` (no `002` migration needed); it already uses `Bitmap Index Scan` at `< 5 ms`, well under the 20 ms target.
+16. Payment idempotency: the `BEFORE INSERT` trigger `check_payment` fires before `ON CONFLICT` is evaluated, so a replay of an already-recorded payment could be rejected by the trigger ("outside plan balance") instead of being recognised as a replay. The service looks up `Idempotency-Key` first, and after any `23505` or `23514` error on insert it re-looks-up the key in a new transaction before deciding to return the mapped error.
+17. Reversal reason is a fixed enum `reasonCode` (`DATA_ENTRY_ERROR`, `DUPLICATE`, `REFUND`, `OTHER`), stored only in audit metadata (no free-text reason, no schema column).
+18. Extension beyond the contract table: `GET /api/v1/plans/:id/payments` (ledger read), `DOCTOR` and `ASSISTANT`.
+19. Application rule: payments are rejected (`422`) on plans with status `CANCELLED`. `COMPLETED` plans may still receive payments to settle a balance.
+20. Follow-up "today" is clinic-local: env `CLINIC_TIMEZONE` (default `Asia/Kolkata`, validated at startup with `Intl.DateTimeFormat`), computed in SQL as `(now() AT TIME ZONE $tz)::date`. Buckets: `overdue` (`due_date < today`), `today` (`due_date = today`), `upcoming` (`today < due_date <= today + days`, default 14, max 90). Only `PENDING` follow-ups are listed; `DONE` and `CANCELLED` are terminal.
+21. `POST /api/v1/patients/:id/visits` gains optional `nextSittingDate` (and `nextSittingNote`): atomically creates a `SITTING` follow-up (`requires planId`, `source_visit_id = the new visit`). The visit response no longer includes `createdAt` (the table has no such column; `visitedAt` remains).
+22. Error codes added: `IDEMPOTENCY_KEY_REUSED` (`409`), `ALREADY_REVERSED` (`409`).
+- **Payments & follow-ups benchmark (20,000 patients, 20,000 plans, 60,000 payments, 50,000 `PENDING` follow-ups across 2 clinics)**:
+  | Query | Plan / Index Used | Execution Time | Shared Buffers |
+  | :--- | :--- | :--- | :--- |
+  | Overdue bucket (`LIMIT 101`) | `Index Scan` on `follow_ups_clinic_id_due_date_idx` + `Incremental Sort` | `3.852 ms` | 830 |
+  | Upcoming bucket (`14d, LIMIT 101`) | `Index Scan` on `follow_ups_clinic_id_due_date_idx` + `Incremental Sort` | `2.576 ms` | 830 |
+  | `v_plan_balances` (single plan) | `Index Scan` on `treatment_plans_clinic_id_id_key` + `payments_clinic_id_plan_id_idx` | `0.213 ms` | 9 |
+  | `check_payment` `SUM` (`WHERE plan_id = $1`) | `Index Scan` on `payments_clinic_id_plan_id_idx` (trailing column scan) | `7.604 ms` | 261 |

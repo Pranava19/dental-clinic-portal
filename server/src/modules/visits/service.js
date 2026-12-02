@@ -1,6 +1,9 @@
+import { env } from '../../config/env.js';
 import { withTenant } from '../../db/withTenant.js';
-import { notFound, unprocessable } from '../../utils/errors.js';
+import { badRequest, notFound, unprocessable } from '../../utils/errors.js';
 import { writeAudit } from '../audit/queries.js';
+import * as followUpQueries from '../followups/queries.js';
+import { toFollowUpDto } from '../followups/service.js';
 import * as queries from './queries.js';
 
 function toNoteDto(row) {
@@ -58,6 +61,37 @@ export async function createVisit(ctx, { actorId, patientId, input, ip }) {
       ip,
     });
 
+    let followUp = null;
+    if (input.nextSittingDate) {
+      const bounds = await followUpQueries.checkDueDateBounds(
+        client,
+        env.CLINIC_TIMEZONE,
+        input.nextSittingDate
+      );
+      if (!bounds.not_past || !bounds.within_five_years) {
+        throw badRequest('nextSittingDate must be between today and 5 years from today');
+      }
+      const fuRow = await followUpQueries.insertFollowUp(client, {
+        patientId,
+        planId: input.planId,
+        sourceVisitId: visit.id,
+        kind: 'SITTING',
+        dueDate: input.nextSittingDate,
+        note:
+          input.nextSittingNote && input.nextSittingNote.length > 0 ? input.nextSittingNote : null,
+        createdBy: actorId,
+      });
+      await writeAudit(client, {
+        actorId,
+        actorRole: ctx.role,
+        patientId,
+        action: 'FOLLOWUP_CREATE',
+        metadata: { followUpId: fuRow.id, kind: 'SITTING' },
+        ip,
+      });
+      followUp = toFollowUpDto(fuRow);
+    }
+
     return {
       visit: {
         id: visit.id,
@@ -66,8 +100,8 @@ export async function createVisit(ctx, { actorId, patientId, input, ip }) {
         planId: visit.plan_id ?? null,
         stepId: visit.step_id ?? null,
         teeth: [...input.teeth].sort((a, b) => a - b),
-        createdAt: visit.visited_at,
       },
+      followUp,
     };
   });
 }

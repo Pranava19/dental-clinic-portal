@@ -56,6 +56,17 @@ const envSchema = z.object({
     .string()
     .regex(/^[1-9][0-9]{0,3}$/, 'DEFAULT_COUNTRY_CODE must be 1-4 digits without +')
     .default('91'),
+  CLINIC_TIMEZONE: z
+    .string()
+    .default('Asia/Kolkata')
+    .refine((tz) => {
+      try {
+        new Intl.DateTimeFormat(undefined, { timeZone: tz });
+        return true;
+      } catch {
+        return false;
+      }
+    }, 'CLINIC_TIMEZONE must be a valid IANA timezone'),
 });
 
 const parsed = envSchema.safeParse(process.env);

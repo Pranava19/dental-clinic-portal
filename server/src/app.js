@@ -7,7 +7,9 @@ import { originCheck } from './middleware/csrf.js';
 import { errorHandler, notFound } from './middleware/error.js';
 import { alertsRouter } from './modules/alerts/routes.js';
 import { authRouter } from './modules/auth/routes.js';
+import { followUpsRouter, patientFollowUpsRouter } from './modules/followups/routes.js';
 import { patientsRouter } from './modules/patients/routes.js';
+import { paymentsRouter, planPaymentsRouter } from './modules/payments/routes.js';
 import { patientPlansRouter, plansRouter, planStepsRouter } from './modules/plans/routes.js';
 import { patientVisitsRouter, visitsRouter } from './modules/visits/routes.js';
 
@@ -36,9 +38,13 @@ app.use('/api/v1/auth', authRouter);
 app.use('/api/v1/patients', patientsRouter);
 app.use('/api/v1/patients', patientPlansRouter);
 app.use('/api/v1/patients', patientVisitsRouter);
+app.use('/api/v1/patients', patientFollowUpsRouter);
 app.use('/api/v1/plans', plansRouter);
+app.use('/api/v1/plans', planPaymentsRouter);
 app.use('/api/v1/plan-steps', planStepsRouter);
 app.use('/api/v1/visits', visitsRouter);
+app.use('/api/v1/payments', paymentsRouter);
+app.use('/api/v1/follow-ups', followUpsRouter);
 app.use('/api/v1/alerts', alertsRouter);
 
 app.use(notFound);

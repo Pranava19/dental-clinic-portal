@@ -23,6 +23,12 @@ export const notFound = (message = 'Not found', details) =>
 export const conflict = (message = 'Conflict', details) =>
   new AppError(409, 'CONFLICT', message, details);
 
+export const idempotencyKeyReused = (message = 'Idempotency-Key reused with different parameters') =>
+  new AppError(409, 'IDEMPOTENCY_KEY_REUSED', message);
+
+export const alreadyReversed = (message = 'Payment has already been reversed') =>
+  new AppError(409, 'ALREADY_REVERSED', message);
+
 export const unprocessable = (message = 'Business rule violation', details) =>
   new AppError(422, 'BUSINESS_RULE', message, details);
 

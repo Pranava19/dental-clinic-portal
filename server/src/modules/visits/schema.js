@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { fdiSchema, isValidFdi } from '../../utils/fdi.js';
+import { dateOnlySchema } from '../followups/schema.js';
 
 const MIN_VISITED_AT_MS = Date.UTC(2000, 0, 1);
 
@@ -25,11 +26,17 @@ export const createVisitSchema = z
       .max(32, 'Maximum 32 teeth')
       .refine((arr) => new Set(arr).size === arr.length, 'Duplicate teeth are not allowed')
       .default([]),
+    nextSittingDate: dateOnlySchema.optional(),
+    nextSittingNote: z.string().trim().max(500).optional(),
   })
   .strict()
   .refine((data) => !(data.stepId && !data.planId), {
     path: ['stepId'],
     message: 'stepId requires planId',
+  })
+  .refine((data) => !(data.nextSittingDate && !data.planId), {
+    path: ['planId'],
+    message: 'nextSittingDate requires planId',
   });
 
 export const listVisitsQuerySchema = z
