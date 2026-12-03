@@ -4,6 +4,8 @@ import { apiFetch } from '../../api/client.js';
 import { useAuth } from '../../auth/AuthProvider.jsx';
 import { formatDateOnly } from '../../utils/format.js';
 import { PatientFollowUpsTab } from '../followups/PatientFollowUpsTab.jsx';
+import { MediaVaultTab } from '../media/MediaVaultTab.jsx';
+import { OdontogramTab } from '../odontogram/OdontogramTab.jsx';
 import { PlansTab } from '../plans/PlansTab.jsx';
 import { VisitsTab } from '../visits/VisitsTab.jsx';
 import { MedicalAlertBar } from './MedicalAlertBar.jsx';
@@ -264,11 +266,27 @@ export function PatientDetailPage() {
         >
           Follow-Ups
         </button>
-        <button type="button" className={`${styles.tabBtn} ${styles.tabBtnDisabled}`} disabled>
-          Odontogram (Phase 2)
+        <button
+          type="button"
+          role="tab"
+          aria-selected={activeTab === 'odontogram'}
+          className={
+            activeTab === 'odontogram' ? `${styles.tabBtn} ${styles.tabBtnActive}` : styles.tabBtn
+          }
+          onClick={() => setActiveTab('odontogram')}
+        >
+          Odontogram
         </button>
-        <button type="button" className={`${styles.tabBtn} ${styles.tabBtnDisabled}`} disabled>
-          Media Vault (Phase 2)
+        <button
+          type="button"
+          role="tab"
+          aria-selected={activeTab === 'media'}
+          className={
+            activeTab === 'media' ? `${styles.tabBtn} ${styles.tabBtnActive}` : styles.tabBtn
+          }
+          onClick={() => setActiveTab('media')}
+        >
+          Media Vault
         </button>
       </div>
 
@@ -285,6 +303,12 @@ export function PatientDetailPage() {
       )}
       {activeTab === 'followups' && (
         <PatientFollowUpsTab patientId={patient.id} plans={plans} />
+      )}
+      {activeTab === 'odontogram' && (
+        <OdontogramTab patientId={patient.id} isDoctor={isDoctor} />
+      )}
+      {activeTab === 'media' && (
+        <MediaVaultTab patientId={patient.id} isDoctor={isDoctor} />
       )}
     </div>
   );
