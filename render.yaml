@@ -1,0 +1,40 @@
+services:
+  - type: web
+    name: dental-portal-api
+    runtime: node
+    plan: free
+    rootDir: server
+    buildCommand: npm ci
+    startCommand: npm start
+    healthCheckPath: /api/v1/health
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: TRUST_PROXY
+        value: "1"
+      - key: PG_SSL
+        value: "true"
+      - key: PG_POOL_MAX
+        value: "5"
+      - key: S3_REGION
+        value: auto
+      - key: S3_FORCE_PATH_STYLE
+        value: "false"
+      - key: DEFAULT_COUNTRY_CODE
+        value: "91"
+      - key: CLINIC_TIMEZONE
+        value: Asia/Kolkata
+      - key: DATABASE_URL_APP
+        sync: false
+      - key: JWT_ACCESS_SECRET
+        sync: false
+      - key: ALLOWED_ORIGINS
+        sync: false
+      - key: S3_ENDPOINT
+        sync: false
+      - key: S3_BUCKET
+        sync: false
+      - key: S3_ACCESS_KEY_ID
+        sync: false
+      - key: S3_SECRET_ACCESS_KEY
+        sync: false
