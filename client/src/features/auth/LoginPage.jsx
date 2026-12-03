@@ -47,8 +47,15 @@ export function LoginPage() {
   return (
     <div className={styles.page}>
       <section className={styles.card}>
-        <h1 className={styles.title}>Dental Clinic Portal</h1>
-        <p className={styles.subtitle}>Sign in with your clinic account</p>
+        <div className={styles.brandHeader}>
+          <div className={styles.emblem} aria-hidden="true">
+            <svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round">
+              <path d="M7 3C4.8 3 3.5 4.8 3.5 7.2c0 2.5 1 4.2 1.8 6.4.7 2 1.1 5.4 2.3 7.1.5.7 1.5.6 1.9-.2l1.6-3.7c.4-.9 1.4-.9 1.8 0l1.6 3.7c.4.8 1.4.9 1.9.2 1.2-1.7 1.6-5.1 2.3-7.1.8-2.2 1.8-3.9 1.8-6.4C20.5 4.8 19.2 3 17 3c-1.8 0-3 .8-4.2 1.2-.5.2-1.1.2-1.6 0C10 3.8 8.8 3 7 3z" />
+            </svg>
+          </div>
+          <h1 className={styles.title}>Dental Clinic Portal</h1>
+          <p className={styles.subtitle}>Sign in with your clinic account</p>
+        </div>
 
         {error && (
           <div role="alert" className={styles.errorBanner}>
@@ -66,6 +73,7 @@ export function LoginPage() {
               type="email"
               autoComplete="username"
               className={styles.input}
+              placeholder="doctor@clinic.com"
               value={email}
               onChange={(e) => setEmail(e.target.value)}
               disabled={submitting}
@@ -81,6 +89,7 @@ export function LoginPage() {
               type="password"
               autoComplete="current-password"
               className={styles.input}
+              placeholder="••••••••••••"
               value={password}
               onChange={(e) => setPassword(e.target.value)}
               disabled={submitting}

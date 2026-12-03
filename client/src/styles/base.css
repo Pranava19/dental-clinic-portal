@@ -19,7 +19,12 @@ body {
 h1,
 h2,
 h3,
-h4,
+h4 {
+  margin-top: 0;
+  font-family: var(--font-display);
+  letter-spacing: -0.015em;
+}
+
 p {
   margin-top: 0;
 }

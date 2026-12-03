@@ -135,9 +135,19 @@ export function PatientDetailPage() {
 
       <section className={styles.profileCard}>
         <div className={styles.profileTop}>
-          <div>
-            <h1 className={styles.patientName}>{patient.fullName}</h1>
-            <span className={`${styles.regBadge} tabular`}>{patient.regNo}</span>
+          <div className={styles.profileIdentity}>
+            <div className={styles.avatar} aria-hidden="true">
+              {patient.fullName
+                .trim()
+                .split(/\s+/)
+                .slice(0, 2)
+                .map((s) => s[0]?.toUpperCase() || '')
+                .join('')}
+            </div>
+            <div>
+              <h1 className={styles.patientName}>{patient.fullName}</h1>
+              <span className={`${styles.regBadge} tabular`}>{patient.regNo}</span>
+            </div>
           </div>
           <button type="button" className={styles.secondaryBtn} onClick={startEdit}>
             Edit Demographics

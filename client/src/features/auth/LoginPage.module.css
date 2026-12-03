@@ -4,11 +4,15 @@
   align-items: center;
   justify-content: center;
   padding: var(--space-4);
+  background:
+    radial-gradient(circle at 15% 20%, rgba(15, 118, 110, 0.08), transparent 45%),
+    radial-gradient(circle at 85% 80%, rgba(14, 165, 233, 0.06), transparent 45%),
+    linear-gradient(135deg, #f0fdfa 0%, #f4f7f9 55%, #e8eef4 100%);
 }
 
 .card {
   width: 100%;
-  max-width: 400px;
+  max-width: 420px;
   background: var(--bg-surface);
   border: 1px solid var(--border-subtle);
   border-radius: var(--radius-lg);
@@ -16,16 +20,38 @@
   padding: var(--space-8);
 }
 
+.brandHeader {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+  margin-bottom: var(--space-6);
+}
+
+.emblem {
+  width: 48px;
+  height: 48px;
+  border-radius: 12px;
+  background: var(--brand-primary-soft);
+  border: 1px solid var(--brand-primary-border);
+  color: var(--brand-primary);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  margin-bottom: var(--space-3);
+}
+
 .title {
-  font-size: 1.375rem;
-  font-weight: 600;
+  font-size: 1.4rem;
+  font-weight: 700;
   margin-bottom: var(--space-1);
+  color: var(--text-primary);
 }
 
 .subtitle {
   color: var(--text-secondary);
   font-size: 0.9rem;
-  margin-bottom: var(--space-6);
+  margin-bottom: 0;
 }
 
 .errorBanner {
@@ -47,34 +73,47 @@
 .field {
   display: flex;
   flex-direction: column;
-  gap: var(--space-1);
+  gap: 6px;
 }
 
 .label {
-  font-size: 0.875rem;
-  font-weight: 500;
+  font-size: 0.85rem;
+  font-weight: 600;
   color: var(--text-primary);
 }
 
 .input {
-  padding: 0.55rem 0.75rem;
+  padding: 0.65rem 0.85rem;
   border: 1px solid var(--border-strong);
   border-radius: var(--radius-sm);
   background: var(--bg-surface);
+  transition: border-color 0.15s ease, box-shadow 0.15s ease;
+}
+
+.input:focus {
+  outline: none;
+  border-color: var(--brand-primary);
+  box-shadow: var(--focus-ring);
 }
 
 .submitBtn {
   margin-top: var(--space-2);
-  padding: 0.65rem 1rem;
+  padding: 0.72rem 1rem;
   border: none;
   border-radius: var(--radius-sm);
   background: var(--brand-primary);
   color: var(--brand-on-primary);
   font-weight: 600;
+  font-size: 0.95rem;
+  transition: background-color 0.15s ease, transform 0.1s ease;
 }
 
 .submitBtn:hover:not(:disabled) {
   background: var(--brand-primary-hover);
+}
+
+.submitBtn:active:not(:disabled) {
+  transform: translateY(1px);
 }
 
 .submitBtn:disabled {
