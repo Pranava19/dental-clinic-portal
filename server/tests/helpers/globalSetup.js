@@ -42,4 +42,10 @@ export default async function globalSetup() {
   process.env.DATABASE_URL_APP = testAppUrl;
   process.env.JWT_ACCESS_SECRET = 'test-jwt-secret-at-least-48-chars-long-0123456789abcdef';
   process.env.ALLOWED_ORIGINS = 'http://localhost:5173';
+  process.env.S3_ENDPOINT = 'http://127.0.0.1:9000';
+  process.env.S3_REGION = 'auto';
+  process.env.S3_BUCKET = 'dental-media-test';
+  process.env.S3_ACCESS_KEY_ID = 'test-access-key';
+  process.env.S3_SECRET_ACCESS_KEY = 'test-secret-key';
+  process.env.S3_FORCE_PATH_STYLE = 'true';
 }

@@ -29,6 +29,12 @@ export const idempotencyKeyReused = (message = 'Idempotency-Key reused with diff
 export const alreadyReversed = (message = 'Payment has already been reversed') =>
   new AppError(409, 'ALREADY_REVERSED', message);
 
+export const uploadNotFound = (message = 'Uploaded object not found in staging') =>
+  new AppError(409, 'UPLOAD_NOT_FOUND', message);
+
+export const uploadMismatch = (message = 'Uploaded file failed validation') =>
+  new AppError(422, 'UPLOAD_MISMATCH', message);
+
 export const unprocessable = (message = 'Business rule violation', details) =>
   new AppError(422, 'BUSINESS_RULE', message, details);
 

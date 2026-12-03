@@ -67,6 +67,14 @@ const envSchema = z.object({
         return false;
       }
     }, 'CLINIC_TIMEZONE must be a valid IANA timezone'),
+  S3_ENDPOINT: z.string().min(1).default('http://127.0.0.1:9000'),
+  S3_REGION: z.string().min(1).default('auto'),
+  S3_BUCKET: z.string().min(1).default('dental-media'),
+  S3_ACCESS_KEY_ID: z.string().min(1).default('minioadmin'),
+  S3_SECRET_ACCESS_KEY: z.string().min(1).default('minioadmin_dev_pw'),
+  S3_FORCE_PATH_STYLE: boolFromEnv(true),
+  MEDIA_UPLOAD_TTL_SECONDS: z.coerce.number().int().min(60).max(3600).default(600),
+  MEDIA_ACCESS_TTL_SECONDS: z.coerce.number().int().min(60).max(3600).default(300),
 });
 
 const parsed = envSchema.safeParse(process.env);
