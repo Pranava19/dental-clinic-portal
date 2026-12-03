@@ -2,7 +2,7 @@
   "rewrites": [
     {
       "source": "/api/:path*",
-      "destination": "https://dental-portal-api.onrender.com/api/:path*"
+      "destination": "https://dental-clinic-portal-xjnc.onrender.com/api/:path*"
     },
     {
       "source": "/(.*)",
