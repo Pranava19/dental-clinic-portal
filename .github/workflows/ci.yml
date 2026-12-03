@@ -1,0 +1,115 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  server:
+    name: server tests (TZ ${{ matrix.tz }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        tz: [UTC, Asia/Kolkata]
+    defaults:
+      run:
+        working-directory: server
+
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: ci-only-owner-pw
+          POSTGRES_DB: dental_portal
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+
+    # These are CI-only dummy values for an ephemeral service container.
+    env:
+      TZ: ${{ matrix.tz }}
+      NODE_ENV: test
+      PORT: 4000
+      DATABASE_URL_OWNER: postgresql://postgres:ci-only-owner-pw@127.0.0.1:5432/dental_portal
+      DATABASE_URL_APP: postgresql://dental_app:ci-only-app-pw@127.0.0.1:5432/dental_portal
+      DENTAL_APP_PASSWORD: ci-only-app-pw
+      PG_POOL_MAX: 5
+      PG_SSL: false
+      TRUST_PROXY: false
+      JWT_ACCESS_SECRET: ci-only-not-a-secret-0123456789abcdef
+      ACCESS_TOKEN_TTL_SECONDS: 600
+      REFRESH_IDLE_SECONDS: 900
+      REFRESH_ABSOLUTE_SECONDS: 28800
+      LOGIN_MAX_FAILURES: 5
+      LOGIN_LOCK_SECONDS: 900
+      ALLOWED_ORIGINS: http://localhost:5173
+      DEFAULT_COUNTRY_CODE: 91
+      CLINIC_TIMEZONE: Asia/Kolkata
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+          cache-dependency-path: server/package-lock.json
+
+      - name: Install
+        run: npm ci
+
+      - name: Create application role
+        # Keep in sync with docker/postgres/init/01_create_app_role.sh
+        run: |
+          psql "$DATABASE_URL_OWNER" -v ON_ERROR_STOP=1 -v app_password="$DENTAL_APP_PASSWORD" <<'EOSQL'
+          SELECT format('CREATE ROLE dental_app LOGIN PASSWORD %L NOBYPASSRLS', :'app_password')
+          WHERE NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'dental_app')
+          \gexec
+          EOSQL
+
+      - name: Migrate (fresh DB)
+        run: npm run migrate
+
+      - name: Migrate again (idempotency)
+        run: npm run migrate
+
+      - name: Test
+        run: npm test -- --ci
+
+  audit:
+    name: npm audit (informational)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    continue-on-error: true
+    defaults:
+      run:
+        working-directory: server
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+          cache-dependency-path: server/package-lock.json
+
+      - name: Install
+        run: npm ci
+
+      - name: Audit production dependencies
+        run: npm audit --omit=dev --audit-level=high

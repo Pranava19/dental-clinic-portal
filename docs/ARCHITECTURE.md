@@ -553,3 +553,15 @@ OPEN ASSUMPTIONS (do not change; I will confirm with the dentist): only doctors 
   | Upcoming bucket (`14d, LIMIT 101`) | `Index Scan` on `follow_ups_clinic_id_due_date_idx` + `Incremental Sort` | `2.576 ms` | 830 |
   | `v_plan_balances` (single plan) | `Index Scan` on `treatment_plans_clinic_id_id_key` + `payments_clinic_id_plan_id_idx` | `0.213 ms` | 9 |
   | `check_payment` `SUM` (`WHERE plan_id = $1`) | `Index Scan` on `payments_clinic_id_plan_id_idx` (trailing column scan) | `7.604 ms` | 261 |
+23. CI uses only first-party actions (`actions/checkout`, `actions/setup-node`) pinned to major versions; Dependabot keeps them current.
+24. CI credentials are throwaway dummy values committed in the workflow (NOT GitHub secrets): they only protect an ephemeral service container and must never be reused elsewhere.
+25. The suite runs in two time zones, `UTC` and `Asia/Kolkata`, to catch Date/timezone bugs (the class of the Step 4 `dob` bug).
+26. Migration idempotency is verified in CI by running `npm run migrate` twice on a fresh database.
+27. `npm audit` runs as a separate informational job (non-blocking) until Phase 4.
+
+## CI
+- Workflow: [.github/workflows/ci.yml](file:///C:/project/Dental/.github/workflows/ci.yml) triggers on `push` to `main` and `pull_request` with `permissions: contents: read` and ref-based concurrency cancellation.
+- The `server` job runs against an ephemeral `postgres:16-alpine` service container in a 2-timezone matrix (`UTC`, `Asia/Kolkata`): `npm ci`, creates the `dental_app` (`NOBYPASSRLS`) role, runs `npm run migrate` twice (idempotency check), and executes `npm test -- --ci`.
+- The `audit` job runs `npm audit --omit=dev --audit-level=high` (`continue-on-error: true`).
+- Dependabot ([.github/dependabot.yml](file:///C:/project/Dental/.github/dependabot.yml)) checks `/server` npm dependencies and `/` GitHub Actions weekly.
+- **Post-push reminder**: After the first push to GitHub, enable branch protection on `main` requiring both `server tests (TZ UTC)` and `server tests (TZ Asia/Kolkata)` checks to pass.
