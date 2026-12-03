@@ -1,5 +1,6 @@
 import express from 'express';
 import { requireAuth } from '../../middleware/auth.js';
+import { loginLimiter } from '../../middleware/rateLimit.js';
 import { requireRole, tenantCtx } from '../../middleware/rbac.js';
 import { validate } from '../../middleware/validate.js';
 import { asyncHandler } from '../../utils/asyncHandler.js';
@@ -11,6 +12,7 @@ export const authRouter = express.Router();
 
 authRouter.post(
   '/login',
+  loginLimiter,
   validate(loginSchema),
   asyncHandler(async (req, res) => {
     const result = await authService.login({
